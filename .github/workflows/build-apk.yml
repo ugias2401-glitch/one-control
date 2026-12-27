@@ -1,0 +1,310 @@
+from pathlib import Path
+import textwrap, zipfile, shutil
+root = Path("/mnt/data/OneControl")
+if root.exists():
+    shutil.rmtree(root)
+files = {
+"settings.gradle.kts": """
+pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories { google(); mavenCentral() }
+}
+rootProject.name = "OneControl"
+include(":app")
+""",
+"build.gradle.kts": """
+plugins {
+    id("com.android.application") version "8.7.3" apply false
+    id("org.jetbrains.kotlin.android") version "2.0.21" apply false
+}
+""",
+"gradle.properties": """
+org.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8
+android.useAndroidX=true
+kotlin.code.style=official
+""",
+".github/workflows/build-apk.yml": """
+name: Build OneControl APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "main" ]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build APK
+        run: gradle :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OneControl-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 30
+""",
+"app/build.gradle.kts": """
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+android {
+    namespace = "com.onecontrol"
+    compileSdk = 35
+    defaultConfig {
+        applicationId = "com.onecontrol"
+        minSdk = 26
+        targetSdk = 35
+        versionCode = 2
+        versionName = "1.1"
+    }
+}
+""",
+"app/src/main/AndroidManifest.xml": """
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+    <application android:theme="@android:style/Theme.Material.Light.NoActionBar"
+        android:label="OneControl" android:allowBackup="false" android:supportsRtl="true">
+        <activity android:name=".PanelActivity" android:exported="false"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar"
+            android:configChanges="orientation|screenSize"/>
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
+""",
+"app/src/main/java/com/onecontrol/MainActivity.kt": """
+package com.onecontrol
+
+import android.app.Activity
+import android.content.Intent
+import android.os.Bundle
+import android.graphics.Color
+import android.view.Gravity
+import android.widget.*
+
+class MainActivity : Activity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val p = getSharedPreferences("onecontrol", MODE_PRIVATE)
+        val page = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(28, 40, 28, 24)
+            setBackgroundColor(Color.rgb(12, 17, 39))
+        }
+        page.addView(TextView(this).apply {
+            text = "OneControl"
+            textSize = 32f; setTextColor(Color.WHITE)
+        })
+        page.addView(TextView(this).apply {
+            text = "One UI 9-inspired Quick Panel"
+            textSize = 15f; setTextColor(Color.LTGRAY)
+            setPadding(0, 6, 0, 28)
+        })
+        page.addView(TextView(this).apply {
+            text = "Control Panel style"; textSize = 16f; setTextColor(Color.WHITE)
+        })
+        val mode = Spinner(this)
+        mode.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item,
+            listOf("One UI 9", "iOS-inspired"))
+        mode.setSelection(p.getInt("mode", 0))
+        mode.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: android.view.View?, pos: Int, id: Long) {
+                p.edit().putInt("mode", pos).apply()
+            }
+        }
+        page.addView(mode)
+        page.addView(TextView(this).apply {
+            text = "Individual icon sizes are adjusted inside Edit mode."
+            textSize = 13f; setTextColor(Color.LTGRAY)
+            setPadding(0, 18, 0, 18)
+        })
+        page.addView(Button(this).apply {
+            text = "Open Control Panel"
+            setOnClickListener { startActivity(Intent(this@MainActivity, PanelActivity::class.java)) }
+        })
+        page.addView(TextView(this).apply {
+            text = "Note: Android does not allow a normal app to replace the system Quick Settings panel. OneControl opens its own panel; your original panel stays unchanged. Some controls open Android settings instead of changing restricted system switches directly."
+            textSize = 12f; setTextColor(Color.LTGRAY); setPadding(0, 24, 0, 0)
+        })
+        setContentView(ScrollView(this).apply { addView(page) })
+    }
+}
+""",
+"app/src/main/java/com/onecontrol/PanelActivity.kt": """
+package com.onecontrol
+
+import android.app.Activity
+import android.content.Intent
+import android.media.AudioManager
+import android.os.Bundle
+import android.provider.Settings
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
+import android.view.View
+import android.widget.*
+
+class PanelActivity : Activity() {
+    private val prefs by lazy { getSharedPreferences("onecontrol", MODE_PRIVATE) }
+    private val ids = listOf("wifi","bluetooth","sound","rotate","airplane","flashlight","mobile","location","link","dex","power","screencast")
+    private val labels = listOf("Wi-Fi","Bluetooth","Sound","Auto rotate","Airplane mode","Flashlight","Mobile data","Location","Link to Windows","DeX","Power saving","Screen recorder")
+    private val glyphs = listOf("◉","ᛒ","◖","◉","✈","▣","↕","⌖","▣","▤","▣","◎")
+    private val actions = listOf(
+        Settings.ACTION_WIFI_SETTINGS, Settings.ACTION_BLUETOOTH_SETTINGS,
+        Settings.ACTION_SOUND_SETTINGS, Settings.ACTION_DISPLAY_SETTINGS,
+        Settings.ACTION_AIRPLANE_MODE_SETTINGS, Settings.ACTION_SETTINGS,
+        Settings.ACTION_DATA_ROAMING_SETTINGS, Settings.ACTION_LOCATION_SOURCE_SETTINGS,
+        Settings.ACTION_SETTINGS, Settings.ACTION_SETTINGS, Settings.ACTION_BATTERY_SAVER_SETTINGS,
+        Settings.ACTION_SETTINGS
+    )
+    private fun dp(v: Float) = (v * resources.displayMetrics.density).toInt()
+    private fun bg(color: Int, radius: Float) = GradientDrawable().apply {
+        setColor(color); cornerRadius = dp(radius).toFloat()
+    }
+    private fun size(id: String) = prefs.getInt("size_$id", 100)
+    private fun resize(id: String, label: String) {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20f), dp(8f), dp(20f), dp(4f)) }
+        val value = TextView(this).apply { text = "${size(id)}%"; gravity = Gravity.CENTER; textSize = 18f }
+        val seek = SeekBar(this).apply { max = 100; progress = size(id) - 50 }
+        seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(s: SeekBar?, v: Int, from: Boolean) { value.text = "${v+50}%" }
+            override fun onStartTrackingTouch(s: SeekBar?) {}
+            override fun onStopTrackingTouch(s: SeekBar?) {}
+        })
+        box.addView(TextView(this).apply { text = "$label icon size"; textSize = 17f })
+        box.addView(value); box.addView(seek)
+        android.app.AlertDialog.Builder(this).setTitle("Resize icon").setView(box)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Save") { _, _ -> prefs.edit().putInt("size_$id", seek.progress + 50).apply(); recreate() }
+            .show()
+    }
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val ios = prefs.getInt("mode", 0) == 1
+        val navy = Color.rgb(31, 35, 91)
+        val tile = if (ios) Color.rgb(65, 70, 91) else Color.rgb(51, 57, 125)
+        val white = Color.WHITE
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16f), dp(26f), dp(16f), dp(16f))
+            background = bg(Color.rgb(66, 73, 150), 0f)
+        }
+        val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        top.addView(TextView(this).apply {
+            text = if (ios) "Control Center" else "12:45   Wed, May 13"
+            textSize = 22f; setTextColor(white); typeface = Typeface.DEFAULT_BOLD
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        top.addView(Button(this).apply { text = "Edit"; setOnClickListener { prefs.edit().putBoolean("edit", !prefs.getBoolean("edit", false)).apply(); recreate() } })
+        root.addView(top)
+        if (prefs.getBoolean("edit", false)) root.addView(TextView(this).apply {
+            text = "EDIT MODE: Tap any tile to resize its icon."; setTextColor(white); textSize = 12f
+        })
+        val bigRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        fun bigTile(label: String, glyph: String, id: String, action: String) {
+            val b = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                background = bg(tile, 28f); setPadding(dp(12f), dp(10f), dp(8f), dp(10f))
+                setOnClickListener { if (prefs.getBoolean("edit", false)) resize(id,label) else try { startActivity(Intent(action)) } catch (_: Exception) { startActivity(Intent(Settings.ACTION_SETTINGS)) } }
+            }
+            b.addView(TextView(this).apply { text = glyph; textSize = 26f * size(id)/100f; setTextColor(white) })
+            b.addView(TextView(this).apply { text = "$label\\nTap to open"; textSize = 12f; setTextColor(white); setPadding(dp(8f),0,0,0) })
+            bigRow.addView(b, LinearLayout.LayoutParams(0, dp(68f), 1f).apply { setMargins(dp(3f),dp(8f),dp(3f),dp(8f)) })
+        }
+        bigTile("Wi-Fi", "◉", "wifi", Settings.ACTION_WIFI_SETTINGS)
+        bigTile("Bluetooth", "ᛒ", "bluetooth", Settings.ACTION_BLUETOOTH_SETTINGS)
+        root.addView(bigRow)
+        val grid = GridLayout(this).apply { columnCount = 4; background = bg(Color.rgb(59, 63, 130), 24f); setPadding(dp(4f),dp(6f),dp(4f),dp(6f)) }
+        ids.drop(2).forEachIndexed { j, id ->
+            val index = j + 2
+            val item = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
+                setPadding(dp(2f),dp(7f),dp(2f),dp(7f))
+                setOnClickListener {
+                    if (prefs.getBoolean("edit", false)) resize(id, labels[index])
+                    else try { startActivity(Intent(actions[index])) } catch (_: Exception) { startActivity(Intent(Settings.ACTION_SETTINGS)) }
+                }
+            }
+            item.addView(TextView(this).apply {
+                text = glyphs[index]; textSize = 23f * size(id)/100f; setTextColor(white); gravity = Gravity.CENTER
+            })
+            item.addView(TextView(this).apply { text = labels[index]; textSize = 10f; setTextColor(white); gravity = Gravity.CENTER })
+            val lp = GridLayout.LayoutParams().apply {
+                width = 0; height = dp(72f); columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
+            }
+            grid.addView(item, lp)
+        }
+        root.addView(grid)
+        fun sliderRow(label: String, initial: Int, onChange: (Int)->Unit) {
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; background = bg(tile, 22f); setPadding(dp(10f),dp(2f),dp(10f),dp(2f)) }
+            row.addView(TextView(this).apply { text = label; textSize = 12f; setTextColor(white) })
+            val seek = SeekBar(this).apply { max = 100; progress = initial; setOnSeekBarChangeListener(object: SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar?, v: Int, from: Boolean) { if(from) onChange(v) }
+                override fun onStartTrackingTouch(s: SeekBar?) {}
+                override fun onStopTrackingTouch(s: SeekBar?) {}
+            }) }
+            row.addView(seek, LinearLayout.LayoutParams(0,dp(42f),1f))
+            root.addView(row, LinearLayout.LayoutParams(-1,dp(48f)).apply { setMargins(0,dp(6f),0,dp(2f)) })
+        }
+        sliderRow("☼", 50) { try { Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, (it*255)/100) } catch (_: Exception) {} }
+        val audio = getSystemService(AUDIO_SERVICE) as AudioManager
+        sliderRow("♫", 50) { audio.setStreamVolume(AudioManager.STREAM_MUSIC, (audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)*it)/100, 0) }
+        root.addView(TextView(this).apply {
+            text = "♫   Music controls are provided by Android media apps"; textSize = 12f; setTextColor(white)
+            setPadding(dp(8f),dp(12f),dp(8f),dp(12f)); background = bg(tile,20f)
+        })
+        val bottom = TextView(this).apply {
+            text = "☼  Eye comfort shield             ☾  Dark mode"
+            textSize = 13f; setTextColor(white); gravity = Gravity.CENTER
+            setPadding(dp(8f),dp(14f),dp(8f),dp(14f)); background = bg(tile,20f)
+            setOnClickListener { startActivity(Intent(Settings.ACTION_DISPLAY_SETTINGS)) }
+        }
+        root.addView(bottom)
+        root.addView(Button(this).apply { text = "Close"; setOnClickListener { finish() } })
+        setContentView(ScrollView(this).apply { addView(root) })
+    }
+}
+""",
+"README.md": """
+# OneControl
+
+An Android app prototype inspired by the supplied One UI 9 Quick Panel reference. It includes a separate quick-panel screen, One UI / iOS-inspired style selection, an Edit mode, and individual icon-size settings.
+
+## Important Android limitation
+A regular third-party app cannot replace or restyle the real Android/Samsung system Quick Settings panel. OneControl opens its own panel and leaves the original system panel unchanged. Some tiles open the relevant Android settings page; they do not toggle restricted system features directly. Brightness changes may require the user's system permission on some devices.
+
+## Build APK using GitHub Actions
+1. Create a GitHub repository named `OneControl`.
+2. Upload all files and folders from this project to the repository root. Keep the `.github` folder.
+3. Open **Actions** and select **Build OneControl APK**.
+4. Choose **Run workflow** (or push to `main` to trigger a build).
+5. Open the completed workflow run and download the `OneControl-APK` artifact.
+6. Extract the artifact ZIP and install `app-debug.apk`.
+
+The workflow creates a debug APK for testing. It is not signed for Play Store distribution.
+"""
+}
+for rel, content in files.items():
+    p = root / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(textwrap.dedent(content).lstrip(), encoding="utf-8")
+zip_path = Path("/mnt/data/OneControl-GitHub-Actions-Project-v2.zip")
+with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
+    for p in root.rglob("*"):
+        if p.is_file():
+            z.write(p, p.relative_to(root.parent))
+print(f"Created {zip_path} ({zip_path.stat().st_size} bytes)")
